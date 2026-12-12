@@ -2,23 +2,32 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Продажи 1С</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f4f4f1" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111110" media="(prefers-color-scheme: dark)">
+<meta name="description" content="Аналитика продаж из 1С: выручка, план, категории, менеджеры, ABC-анализ и ИИ-аудит.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22%232a78d6%22/%3E%3Cpath d=%22M8 24V14M14 24V8M20 24v-7M26 24H6%22 stroke=%22white%22 stroke-width=%222.6%22 stroke-linecap=%22round%22/%3E%3C/svg%3E">
+<title>Продажи из 1С — аналитика</title>
 <script src="chart.umd.min.js"></script>
 <script>
-/* Статичная демо-версия: вместо сервера данные берутся из зашифрованного файла data.enc.json */
+/* Статичная демо-версия: вместо сервера данные берутся из файла data.json */
 (() => {
+  const ENCRYPTED = false;
   let unlock; const ready = new Promise(r => unlock = r);
-  window.__demoReady = ready;
   const nativeFetch = window.fetch.bind(window);
   const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json' } });
+  try { localStorage.removeItem('demo_pw'); } catch (e) {}  // старые версии хранили пароль в браузере — стираем
   function route(b, url) {
     const p = url.pathname.replace(/^.*\/api\//, '/api/'), q = url.searchParams;
     const preset = Object.keys(b.periods).find(k => b.periods[k][0] === q.get('start') && b.periods[k][1] === q.get('end'));
+    const key = preset + '|' + (q.get('warehouse') || '');
     if (p === '/api/me') return json({ readonly: true, demo: true });
     if (p === '/api/companies') return json(b.companies);
-    if (p === '/api/dashboard') return preset ? json(b.dashboards[preset]) : json({ detail: 'В демо-версии доступны готовые периоды из списка' }, 400);
-    if (p === '/api/category') return json(preset ? (b.category[preset][q.get('name')] || []) : []);
+    if (p === '/api/dashboard') {
+      if (!preset) return json({ detail: 'В демо-версии доступны готовые периоды из списка' }, 400);
+      return b.dashboards[key] ? json(b.dashboards[key]) : json({ detail: 'Такого склада или магазина нет' }, 404);
+    }
+    if (p === '/api/category') return json(b.category[key]?.[q.get('name')] || []);
     if (p === '/api/audits') return json({ can_run: false, items: b.audits.map(({ report, ...a }) => a) });
     const m = p.match(/^\/api\/audits\/(\d+)$/);
     if (m) { const a = b.audits.find(x => x.id === +m[1]); return a ? json(a) : json({ detail: 'Не найдено' }, 404); }
@@ -32,36 +41,39 @@
   };
   window.__staticXlsx = () => {
     const b = window.__bundle; const k = Object.keys(b.periods).find(k => b.periods[k][0] === state.start && b.periods[k][1] === state.end);
-    if (!k) return toast('Excel в демо доступен для готовых периодов');
-    const bin = Uint8Array.from(atob(b.xlsx[k].b64), c => c.charCodeAt(0));
+    const x = k && b.xlsx[k + '|' + (state.warehouse || '')];
+    if (!x) return toast('Excel в демо доступен для готовых периодов');
+    const bin = Uint8Array.from(atob(x.b64), c => c.charCodeAt(0));
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([bin], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
-    a.download = b.xlsx[k].name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    a.download = x.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   };
   const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
-  async function decrypt(pw) {
-    const enc = await (await nativeFetch('data.enc.json', { cache: 'no-cache' })).json();
+  const gunzip = async bytes => JSON.parse(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text());
+  const getData = async () => {
+    for (let i = 0; ; i++) {  // сеть бывает нестабильной — три попытки
+      try { const r = await nativeFetch('data.json', { cache: 'no-cache' }); if (r.ok) return await r.json(); throw new Error(r.status); }
+      catch (e) { if (i >= 2) throw e; await new Promise(r => setTimeout(r, 800 * (i + 1))); }
+    }
+  };
+  async function decrypt(enc, pw) {
     const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
     const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt: b64(enc.salt), iterations: enc.iter, hash: 'SHA-256' },
       base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
-    const zipped = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(enc.iv) }, key, b64(enc.ct));
-    const text = await new Response(new Blob([zipped]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
-    return JSON.parse(text);
+    return gunzip(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(enc.iv) }, key, b64(enc.ct)));
   }
-  async function tryUnlock(pw, remember) {
-    const b = await decrypt(pw);
-    window.__bundle = b; window.__periods = b.periods;
-    try { if (remember) localStorage.setItem('demo_pw', pw); } catch (e) {}
-    document.getElementById('gate')?.remove();
-    unlock(b);
+  const start = b => { window.__bundle = b; window.__periods = b.periods; document.getElementById('gate')?.remove(); unlock(b); };
+  if (!ENCRYPTED) {
+    getData().then(d => gunzip(b64(d.gz))).then(start).catch(() => {
+      addEventListener('DOMContentLoaded', () => toast('Не удалось загрузить демо-данные. Обновите страницу.'));
+    });
+    return;
   }
   addEventListener('DOMContentLoaded', () => {
     const gate = document.getElementById('gate'), form = gate.querySelector('form'), err = gate.querySelector('.err'), btn = gate.querySelector('button');
-    let saved = null; try { saved = localStorage.getItem('demo_pw'); } catch (e) {}
-    if (saved) tryUnlock(saved, false).catch(() => { try { localStorage.removeItem('demo_pw'); } catch (e) {} });
     form.onsubmit = async e => {
       e.preventDefault(); err.textContent = ''; btn.disabled = true; btn.textContent = 'Проверяю…';
-      try { await tryUnlock(form.password.value, true); }
+      try { start(await decrypt(await getData(), form.password.value)); }
       catch (x) { err.textContent = 'Неверный пароль'; btn.disabled = false; btn.textContent = 'Войти'; }
     };
   });
@@ -70,6 +82,8 @@
 <script>
   // Тема до отрисовки, чтобы не мигало
   try { const t = localStorage.getItem('theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+  // Анимация появления только при первой загрузке; страховка: через 1,6 с класс снимается и всё видно в любом случае
+  document.documentElement.classList.add('anim'); setTimeout(() => document.documentElement.classList.remove('anim'), 1600);
 </script>
 <style>
 :root {
@@ -78,7 +92,7 @@
   --text: #0b0b0b; --text-2: #52514e; --muted: #85847e;
   --accent: #2a78d6; --accent-soft: #e3eefb; --accent-ink: #ffffff;
   --series-1: #2a78d6; --series-2: #eb6834; --series-ly: #a3a29c;
-  --good: #0f7b3e; --good-soft: #e3f3e9; --bad: #c62f2f; --bad-soft: #fbe7e6; --info: #2a78d6; --info-soft: #e3eefb;
+  --good: #0f7b3e; --good-soft: #e3f3e9; --bad: #c62f2f; --bad-soft: #fbe7e6; --info: #2a78d6; --info-soft: #e3eefb; --warn: #a35a00; --warn-soft: #fbefdc;
   --grid: #ebeae5; --shadow: 0 1px 2px rgba(0,0,0,.04), 0 2px 8px rgba(0,0,0,.04);
 }
 @media (prefers-color-scheme: dark) {
@@ -88,7 +102,7 @@
     --text: #ffffff; --text-2: #c3c2b7; --muted: #8f8e86;
     --accent: #3987e5; --accent-soft: #1b2b40; --accent-ink: #ffffff;
     --series-1: #3987e5; --series-2: #d95926; --series-ly: #6b6a64;
-    --good: #4cc27c; --good-soft: #17301f; --bad: #ff7b7b; --bad-soft: #3a1d1c; --info: #6da7ec; --info-soft: #1b2b40;
+    --good: #4cc27c; --good-soft: #17301f; --bad: #ff7b7b; --bad-soft: #3a1d1c; --info: #6da7ec; --info-soft: #1b2b40; --warn: #f0a548; --warn-soft: #3a2a14;
     --grid: #262624; --shadow: none;
   }
 }
@@ -98,7 +112,7 @@
   --text: #ffffff; --text-2: #c3c2b7; --muted: #8f8e86;
   --accent: #3987e5; --accent-soft: #1b2b40; --accent-ink: #ffffff;
   --series-1: #3987e5; --series-2: #d95926; --series-ly: #6b6a64;
-  --good: #4cc27c; --good-soft: #17301f; --bad: #ff7b7b; --bad-soft: #3a1d1c; --info: #6da7ec; --info-soft: #1b2b40;
+  --good: #4cc27c; --good-soft: #17301f; --bad: #ff7b7b; --bad-soft: #3a1d1c; --info: #6da7ec; --info-soft: #1b2b40; --warn: #f0a548; --warn-soft: #3a2a14;
   --grid: #262624; --shadow: none;
 }
 * { box-sizing: border-box; }
@@ -115,6 +129,8 @@ button.ghost { background: none; border-color: transparent; }
 button.ghost:hover { background: var(--surface-2); }
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 input, select { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; }
+button, select, input, a { touch-action: manipulation; }
+@media (pointer: coarse) { button, select, input[type=date], input[type=search] { min-height: 44px; } .seg button, .tabs button { min-height: 44px; } }
 
 /* ---------- шапка ---------- */
 .top { display: flex; align-items: center; gap: 12px; padding: 14px 24px; max-width: 1440px; margin: 0 auto; flex-wrap: wrap; }
@@ -159,19 +175,23 @@ main { max-width: 1440px; margin: 0 auto; padding: 20px 24px 64px; }
 .card h3 { margin: 0 0 14px; font-size: 14px; font-weight: 600; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .sub { color: var(--muted); font-size: 12px; font-weight: 400; }
 
-.kpis { grid-template-columns: repeat(4, 1fr); }
-.hero { grid-column: span 2; grid-row: span 2; display: flex; flex-direction: column; }
+/* первый экран: выручка слева, план и главное справа */
+.lead { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); align-items: stretch; }
+.side { gap: 16px; align-content: start; }
+.kpis { grid-template-columns: repeat(4, 1fr); margin-top: 16px; }
+.hero { display: flex; flex-direction: column; }
 .kpi .label { color: var(--text-2); font-size: 13px; display: flex; justify-content: space-between; gap: 8px; }
 .kpi .value { font-size: 24px; font-weight: 650; margin: 4px 0 6px; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
-.hero .value { font-size: 40px; margin: 6px 0 8px; }
+.hero .value { font-size: clamp(34px, 4.2vw, 48px); margin: 6px 0 8px; letter-spacing: -.025em; line-height: 1.05; }
 .hero .extra { display: flex; gap: 20px; flex-wrap: wrap; color: var(--text-2); font-size: 13px; margin-top: 10px; }
 .hero .extra b { color: var(--text); font-variant-numeric: tabular-nums; }
-.hero .spark-big { flex: 1; min-height: 90px; margin-top: 12px; position: relative; }
+.hero .spark-big { flex: 1; min-height: 120px; margin-top: 14px; position: relative; }
 .delta { font-size: 12px; color: var(--muted); display: flex; gap: 6px; align-items: center; line-height: 1.7; }
 .chip { font-weight: 600; font-variant-numeric: tabular-nums; padding: 0 6px; border-radius: 5px; white-space: nowrap; }
 .chip.up { color: var(--good); background: var(--good-soft); }
 .chip.down { color: var(--bad); background: var(--bad-soft); }
 .chip.flat { color: var(--text-2); background: var(--surface-2); }
+.delta .short { display: none; }
 .spark { width: 100%; height: 34px; display: block; margin-top: 8px; overflow: visible; }
 
 .mid { grid-template-columns: 3fr 2fr; margin-top: 16px; }
@@ -181,6 +201,21 @@ main { max-width: 1440px; margin: 0 auto; padding: 20px 24px 64px; }
 .insights .good .ic { background: var(--good-soft); color: var(--good); }
 .insights .bad .ic { background: var(--bad-soft); color: var(--bad); }
 .insights .info .ic { background: var(--info-soft); color: var(--info); }
+.more { margin-top: 8px; font-size: 13px; color: var(--accent); padding: 4px 8px; }
+.wh-note { font-size: 12px; color: var(--muted); font-weight: 400; }
+
+/* ---------- проверка данных ---------- */
+.alert { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 12px; margin-bottom: 16px;
+  background: var(--bad-soft); color: var(--bad); font-size: 13.5px; border: 1px solid color-mix(in srgb, var(--bad) 25%, transparent); }
+.alert.warn { background: var(--warn-soft); color: var(--warn); border-color: color-mix(in srgb, var(--warn) 25%, transparent); }
+.alert b { display: block; } .alert ul { margin: 2px 0 0; padding-left: 18px; color: var(--text); }
+.checks { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px 20px; }
+.checks li { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; color: var(--text-2); padding: 6px 0; }
+.checks .ic { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 700; }
+.checks .ok .ic { background: var(--good-soft); color: var(--good); }
+.checks .warn .ic { background: var(--warn-soft); color: var(--warn); }
+.checks .bad .ic { background: var(--bad-soft); color: var(--bad); }
+.checks .bad, .checks .warn { color: var(--text); }
 
 .plan-big { font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .plan-track { position: relative; height: 12px; background: var(--surface-2); border-radius: 6px; margin: 18px 0 30px; }
@@ -231,7 +266,20 @@ tr.total td { font-weight: 600; background: var(--surface-2); border-bottom: 0; 
 .abc-tiles .card { cursor: pointer; transition: border-color .15s; }
 .abc-tiles .card:hover { border-color: var(--muted); }
 .abc-tiles .card.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.hint { color: var(--text-2); font-size: 13px; margin: 0 0 14px; max-width: 760px; }
+.hint { color: var(--text-2); font-size: 13px; margin: 0 0 14px; max-width: 760px; text-wrap: pretty; }
+#wh { max-width: 220px; padding: 5px 8px; }
+
+/* ---------- движение: одно появление при загрузке, плавные переходы, ничего при «уменьшить движение» ---------- */
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: no-preference) {
+  html.anim main .card, html.anim main .alert { animation: rise .55s cubic-bezier(.2,.7,.2,1) both; animation-delay: calc(var(--i, 0) * 45ms); }
+  .tabs button { transition: color .15s, border-color .2s; }
+  .card { transition: border-color .15s, box-shadow .2s; }
+  .chip, .status { transition: background-color .2s, color .2s; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
 .src { font-size: 11px; color: var(--muted); }
 .empty { color: var(--muted); padding: 32px; text-align: center; }
 .hidden { display: none !important; }
@@ -307,15 +355,45 @@ body.ro .admin { display: none !important; }
 
 @media (max-width: 1100px) {
   .kpis { grid-template-columns: repeat(2, 1fr); }
-  .hero { grid-row: auto; }
-  .hero .spark-big { min-height: 70px; max-height: 90px; }
-  .mid, .charts, .three { grid-template-columns: 1fr; }
+  .lead, .mid, .charts, .three { grid-template-columns: 1fr; }
+  .hero .spark-big { min-height: 90px; max-height: 120px; }
 }
 @media (max-width: 640px) {
   .top, .bar-in, main { padding-left: 16px; padding-right: 16px; }
-  .hero { grid-column: 1 / -1; grid-row: auto; }
-  .hero .value { font-size: 32px; }
-  .kpi .value { font-size: 20px; }
+  .top { padding-top: 10px; padding-bottom: 10px; gap: 8px; }
+  .top #sync { order: 10; flex-basis: 100%; justify-content: flex-start; background: none; padding: 0; }
+  .top { flex-wrap: wrap; }
+  .brand { flex: 1; min-width: 0; margin-right: 0; }
+  .brand > div { min-width: 0; } .brand h1 { white-space: nowrap; font-size: 15px; }
+  .brand .co { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .top > button { width: 38px; height: 38px; min-height: 38px; }
+  .top > .spacer { display: none; }
+  .top > button { width: 40px; height: 40px; min-height: 40px; padding: 0; display: grid; place-items: center; }
+  .top > #ro-pill { order: 11; }
+  .dates { display: none; }
+  .hero .extra { gap: 4px 16px; }
+  .bar-in { gap: 0; }
+  .tabs { width: calc(100% + 32px); margin: 0 -16px; padding: 0 8px;
+    mask-image: linear-gradient(90deg, transparent 0, #000 12px, #000 calc(100% - 24px), transparent); }
+  .tabs button { min-height: 46px; }
+  .bar .spacer { display: none; }
+  .period { width: 100%; padding: 6px 0 10px; }
+  .period select { flex: 1; min-width: 0; max-width: none; }
+  main { padding-top: 14px; }
+  .grid { gap: 12px; } .kpis, .charts, .mid { margin-top: 12px; }
+  .card { padding: 14px; border-radius: 12px; }
+  .hero .value { font-size: 34px; }
+  .kpi .value { font-size: 19px; }
+  .kpi .delta { font-size: 11.5px; gap: 4px; white-space: nowrap; }
+  .kpis .delta .full { display: none; } .kpis .delta .short { display: inline; }
+  .kpis .chip { padding: 0 4px; }
+  .chart-box { height: 230px; }
+  .table-wrap { margin: 0 -14px -14px; }
+  th:first-child, td:first-child { position: sticky; left: 0; z-index: 1; background: var(--surface); padding-left: 14px; box-shadow: 1px 0 0 var(--border); }
+  th:first-child { z-index: 2; }
+  td.name { min-width: 150px; max-width: 190px; }
+  .checks { grid-template-columns: 1fr; }
+  .drawer .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .abc-tiles { grid-template-columns: 1fr; }
   .top .act-label { display: none; }
   .table-tools input[type=search] { width: 100%; }
@@ -328,21 +406,7 @@ body.ro .admin { display: none !important; }
 </style>
 </head>
 <body>
-<div id="gate">
-<style>
-#gate{position:fixed;inset:0;z-index:100;display:grid;place-items:center;background:var(--bg);padding:16px}
-#gate form{background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:28px;width:100%;max-width:360px}
-#gate .logo{width:40px;height:40px;border-radius:11px;margin-bottom:16px}
-#gate h1{font-size:20px;margin:0 0 4px} #gate p{color:var(--text-2);margin:0 0 20px;font-size:14px}
-#gate input{width:100%;padding:10px 12px;margin-bottom:12px;background:var(--bg)}
-#gate button{width:100%;font-weight:600;color:#fff;background:var(--accent);border:0;border-radius:10px;padding:11px}
-#gate .err{color:var(--bad);font-size:14px;min-height:20px;margin:-4px 0 8px}
-</style>
-<form autocomplete="on">
-<div class="logo" style="background:var(--accent);display:grid;place-items:center;color:#fff"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></div>
-<h1>Продажи из 1С</h1><p>Демо-версия системы аналитики продаж. Введите пароль, который вам прислали.</p>
-<input type="password" name="password" placeholder="Пароль" autofocus required autocomplete="current-password">
-<div class="err"></div><button type="submit">Войти</button></form></div>
+
 <div class="top">
   <div class="brand">
     <div class="logo" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></div>
@@ -350,25 +414,30 @@ body.ro .admin { display: none !important; }
   </div>
   <span class="pill" id="sync"><span class="dot"></span><span id="sync-text">…</span></span>
   <span class="spacer"></span>
-  <span class="pill demo hidden" id="ro-pill">Демо-версия · данные на 09.10.2026</span>
+  <span class="pill demo hidden" id="ro-pill">Демо · данные на 12.12.2026</span>
   <button class="admin" id="btn-sync" title="Забрать свежие продажи из 1С прямо сейчас">⟳ <span class="act-label">Обновить из 1С</span></button>
   <button id="btn-xlsx" title="Скачать отчёт за выбранный период">⤓ <span class="act-label">Excel</span></button>
   <button class="admin" id="btn-mail" title="Отправить отчёт за период на почту">✉ <span class="act-label">На почту</span></button>
   <button id="btn-theme" class="ghost" title="Светлая / тёмная тема" aria-label="Сменить тему">◐</button>
 </div>
 
+<div class="demo-note" role="note">Это демо-версия с выдуманной компанией: цифры, магазины и менеджеры ненастоящие.
+Ваша панель будет показывать ваши продажи из 1С и обновляться сама.</div>
+<style>.demo-note{max-width:1440px;margin:0 auto;padding:0 24px 10px;font-size:13px;color:var(--text-2)}
+@media (max-width:640px){.demo-note{padding:0 16px 8px;font-size:12.5px}}</style>
 <div class="bar">
   <div class="bar-in">
-    <nav class="tabs" id="tabs">
-      <button data-t="overview" class="on">Обзор</button>
-      <button data-t="categories">Категории</button>
-      <button data-t="people">Менеджеры</button>
-      <button data-t="abc">ABC-анализ</button>
-      <button data-t="audit">ИИ-аудит</button>
-      <button class="admin" data-t="review">На проверку<span class="badge hidden" id="review-badge"></span></button>
+    <nav class="tabs" id="tabs" role="tablist" aria-label="Разделы">
+      <button role="tab" data-t="overview" class="on">Обзор</button>
+      <button role="tab" data-t="categories">Категории</button>
+      <button role="tab" data-t="people">Менеджеры и магазины</button>
+      <button role="tab" data-t="abc">ABC-анализ</button>
+      <button role="tab" data-t="audit">ИИ-аудит</button>
+      <button role="tab" class="admin" data-t="review">На проверку<span class="badge hidden" id="review-badge"></span></button>
     </nav>
     <span class="spacer"></span>
     <div class="period">
+      <select id="wh" class="hidden" aria-label="Склад или магазин"><option value="">Все магазины</option></select>
       <select id="preset-select" aria-label="Период">
         <option value="today">Сегодня</option><option value="week">7 дней</option><option value="month">Этот месяц</option>
         <option value="prevmonth">Прошлый месяц</option><option value="quarter">Квартал</option><option value="year">Год</option>
@@ -391,12 +460,17 @@ body.ro .admin { display: none !important; }
 <main>
   <!-- ОБЗОР -->
   <section id="t-overview">
-    <div class="grid kpis" id="kpis"></div>
-    <div class="grid mid">
-      <div class="card"><h3>Главное за период</h3><ul class="insights" id="insights"></ul></div>
-      <div class="card" id="plan-card"></div>
+    <div class="alert hidden" id="alert" role="status"></div>
+    <div class="grid lead">
+      <div class="card kpi hero" id="hero" style="--i:0"></div>
+      <div class="grid side">
+        <div class="card" id="plan-card" style="--i:1"></div>
+        <div class="card" style="--i:2"><h3>Главное за период</h3><ul class="insights" id="insights"></ul>
+          <button class="ghost more hidden" id="ins-more"></button></div>
+      </div>
     </div>
-    <div class="card" style="margin-top:16px">
+    <div class="grid kpis" id="kpis"></div>
+    <div class="card" style="margin-top:16px;--i:7">
       <h3>Выручка по дням <span class="sub" id="daily-sub"></span>
         <span class="legend"><span><i style="background:var(--series-1)"></i>Этот период</span><span><i class="dash"></i>Год назад</span></span></h3>
       <div class="chart-box"><canvas id="ch-daily"></canvas></div>
@@ -405,6 +479,10 @@ body.ro .admin { display: none !important; }
       <div class="card"><h3>По месяцам: год к году <span class="sub" id="monthly-sub"></span>
         <span class="legend" id="monthly-legend"></span></h3><div class="chart-box"><canvas id="ch-monthly"></canvas></div></div>
       <div class="card"><h3>По категориям <span class="sub">нажмите на категорию, чтобы увидеть товары</span></h3><div class="chart-box"><canvas id="ch-cats"></canvas></div></div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <h3>Проверка данных <span class="sub">система проверяет данные 1С после каждой загрузки</span></h3>
+      <ul class="checks" id="checks"></ul>
     </div>
   </section>
 
@@ -469,18 +547,19 @@ const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const store = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } },
                 set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} } };
-const state = { company: null, start: null, end: null, preset: 'month', tab: 'overview', data: null, abcFilter: null, charts: {}, sort: {} };
+const state = { company: null, start: null, end: null, preset: 'month', tab: 'overview', data: null, abcFilter: null, charts: {}, sort: {}, warehouse: '', heroShown: null };
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
 // ---------- формат ----------
 const nf0 = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 });
 const nf1 = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
-const money = v => v == null ? '—' : nf0.format(v) + ' ₽';
+const money = v => v == null ? '—' : nf0.format(v) + '\u00a0₽';
 const moneyShort = v => {
   if (v == null) return '—';
   const a = Math.abs(v);
-  if (a >= 1e6) return nf1.format(v / 1e6) + ' млн ₽';
-  if (a >= 1e3) return nf0.format(v / 1e3) + ' тыс ₽';
-  return nf0.format(v) + ' ₽';
+  if (a >= 1e6) return nf1.format(v / 1e6) + '\u00a0млн\u00a0₽';
+  if (a >= 1e3) return nf0.format(v / 1e3) + '\u00a0тыс\u00a0₽';
+  return nf0.format(v) + '\u00a0₽';
 };
 const axisMoney = v => { const a = Math.abs(v); return a >= 1e6 ? nf1.format(v / 1e6) + ' млн' : a >= 1e3 ? nf0.format(v / 1e3) + ' тыс' : nf0.format(v); };
 const pct = v => v == null ? '—' : nf1.format(v) + '%';
@@ -501,7 +580,15 @@ async function api(path, opts) {
     return body;
   } finally { if (--pending === 0) $('#loading').classList.remove('on'); }
 }
-const q = () => `company=${encodeURIComponent(state.company)}&start=${state.start}&end=${state.end}`;
+const q = () => `company=${encodeURIComponent(state.company)}&start=${state.start}&end=${state.end}` + (state.warehouse ? `&warehouse=${encodeURIComponent(state.warehouse)}` : '');
+
+// Число плавно «досчитывается» от прежнего значения к новому (только если не просили уменьшить движение)
+function countTo(el, from, to, fmt) {
+  if (reduceMotion.matches || from == null || from === to || !el) { if (el) el.textContent = fmt(to); return; }
+  const t0 = performance.now(), dur = 650, ease = t => 1 - Math.pow(1 - t, 3);
+  const step = now => { const k = Math.min(1, (now - t0) / dur); el.textContent = fmt(from + (to - from) * ease(k)); if (k < 1) requestAnimationFrame(step); };
+  requestAnimationFrame(step);
+}
 
 // ---------- периоды ----------
 function setPreset(p) {
@@ -577,10 +664,10 @@ function renderKpis(d) {
     ['Валовая прибыль', money(c.profit), 'profit', days.map(x => x.profit)],
     ['Маржа', pct(c.margin_pct), 'margin_pct', days.map(x => x.revenue && x.profit != null ? 100 * x.profit / x.revenue : null), { pp: true }],
   ];
-  $('#kpis').innerHTML = `
-    <div class="card kpi hero">
-      <div class="label"><span>Выручка</span><span class="sub">${ruDate(d.period[0])} — ${ruDate(d.period[1])}</span></div>
-      <div class="value">${money(c.revenue)}</div>
+  const whName = d.warehouse ? ` · ${esc(d.warehouse)}` : '';
+  $('#hero').innerHTML = `
+      <div class="label"><span>Выручка${whName}</span><span class="sub">${ruDate(d.period[0])} — ${ruDate(d.period[1])}</span></div>
+      <div class="value" id="hero-value">${money(state.heroShown ?? c.revenue)}</div>
       <div class="delta">${chip(dp.revenue)} к прошлому периоду</div>
       <div class="delta">${chip(dy.revenue)} к тому же периоду прошлого года</div>
       <div class="spark-big"><canvas id="ch-hero" aria-label="Выручка по дням"></canvas></div>
@@ -588,13 +675,15 @@ function renderKpis(d) {
         <span>Продано: <b>${nf0.format(c.qty)} шт</b></span>
         <span>Возвраты: <b>${moneyShort(c.returns)}</b>${retPct != null ? ` (${nf1.format(retPct)}%)` : ''} ${chip(dp.returns, { invert: true })}</span>
         ${c.markup_pct != null ? `<span>Наценка: <b>${pct(c.markup_pct)}</b></span>` : ''}
-      </div>
-    </div>` + small.map(([label, val, key, series, o]) => `
-    <div class="card kpi">
+      </div>`;
+  countTo($('#hero-value'), state.heroShown ?? (document.documentElement.classList.contains('anim') ? 0 : null), c.revenue, money);
+  state.heroShown = c.revenue;
+  $('#kpis').innerHTML = small.map(([label, val, key, series, o], i) => `
+    <div class="card kpi" style="--i:${3 + i}">
       <div class="label">${label}</div>
       <div class="value">${val}</div>
-      <div class="delta">${chip(dp[key], o)} к прошлому периоду</div>
-      <div class="delta">${chip(dy[key], o)} к прошлому году</div>
+      <div class="delta">${chip(dp[key], o)} <span class="full">к прошлому периоду</span><span class="short">к пр. периоду</span></div>
+      <div class="delta">${chip(dy[key], o)} <span class="full">к прошлому году</span><span class="short">к пр. году</span></div>
       ${days.length > 2 ? sparkline(series) : ''}
     </div>`).join('');
 
@@ -603,21 +692,32 @@ function renderKpis(d) {
   mkChart('ch-hero', {
     type: days.length > 1 ? 'line' : 'bar',
     data: { labels: days.map(x => x.date), datasets: [
-      { data: days.map(x => x.revenue), borderColor: c1, backgroundColor: c1, borderWidth: 2, pointRadius: 0, tension: .3,
+      { data: days.map(x => x.revenue), borderColor: c1, backgroundColor: c1, borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, tension: .2,
         borderRadius: 4, fill: { target: 'start', above: c1 + '14' } }] },
     options: { maintainAspectRatio: false, animation: false, layout: { padding: { top: 4 } },
-      plugins: { legend: { display: false }, tooltip: { enabled: false } },
-      scales: { x: { display: false }, y: { display: false, beginAtZero: days.length < 2, grace: '10%' } } }
+      interaction: { mode: 'index', intersect: false },
+      plugins: { legend: { display: false }, tooltip: { ...tooltip(), displayColors: false, callbacks: {
+        title: i => { const x = days[i[0].dataIndex].date; return ruDate(x) + ', ' + new Date(x + 'T00:00').toLocaleDateString('ru-RU', { weekday: 'short' }); },
+        label: i => 'Выручка: ' + money(i.raw) } } },
+      scales: { x: { display: false }, y: { display: false, beginAtZero: true, grace: '8%' } } }
   });
 }
 
-function renderInsights(list) {
+function renderInsights(list, expanded = false) {
   const ic = { good: '↑', bad: '!', info: 'i' };
-  $('#insights').innerHTML = list.length ? list.map(i => `<li class="${i.kind}"><span class="ic">${ic[i.kind]}</span><span>${esc(i.text)}</span></li>`).join('')
+  // Сначала проблемы и рост, потом справочные выводы; на первом экране — три главных
+  const order = { bad: 0, good: 1, info: 2 };
+  const sorted = [...list].sort((a, b) => order[a.kind] - order[b.kind]);
+  const shown = expanded ? sorted : sorted.slice(0, 3);
+  const more = $('#ins-more');
+  more.classList.toggle('hidden', sorted.length <= 3);
+  more.textContent = expanded ? 'Свернуть' : `Ещё ${sorted.length - 3} ${sorted.length - 3 === 1 ? 'вывод' : sorted.length - 3 < 5 ? 'вывода' : 'выводов'}`;
+  more.onclick = () => renderInsights(list, !expanded);
+  $('#insights').innerHTML = shown.length ? shown.map(i => `<li class="${i.kind}"><span class="ic">${ic[i.kind]}</span><span>${esc(i.text)}</span></li>`).join('')
     : '<li class="info"><span class="ic">i</span><span>За выбранный период данных пока нет.</span></li>';
 }
 
-function renderPlan(p) {
+function renderPlan(p, warehouse) {
   const months = ['январь','февраль','март','апрель','май','июнь','июль','август','сентябрь','октябрь','ноябрь','декабрь'];
   const mName = months[+p.month.slice(5) - 1] + ' ' + p.month.slice(0, 4);
   if (!p.plan) {
@@ -629,7 +729,7 @@ function renderPlan(p) {
     const max = Math.max(p.plan, p.forecast) * 1.04;
     const w = v => Math.min(100, 100 * v / max).toFixed(2) + '%';
     const st = p.forecast_pct >= 100 ? ['good', '✓', 'План будет выполнен'] : p.forecast_pct >= 95 ? ['info', '!', 'Почти успеваем — нужно чуть ускориться'] : ['bad', '!', 'План под угрозой'];
-    $('#plan-card').innerHTML = `<h3>План на ${mName} <span class="sub">день ${p.days_passed} из ${p.days_in_month}</span>
+    $('#plan-card').innerHTML = `<h3>План на ${mName} <span class="sub">день ${p.days_passed} из ${p.days_in_month}${warehouse ? ' · по всей компании' : ''}</span>
         <button class="ghost admin" id="btn-plan" style="margin-left:auto;padding:2px 8px;font-size:12px">Изменить</button></h3>
       <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap"><span class="plan-big">${pct(p.fact_pct)}</span><span class="sub">выполнено · прогноз ${pct(p.forecast_pct)}</span></div>
       <div class="plan-track" title="Насыщенное — факт, бледное — прогноз, черта — план">
@@ -678,9 +778,9 @@ function renderCharts(d) {
     type: days.length > 1 ? 'line' : 'bar',
     data: { labels: days.map(x => ruShort(x.date)), datasets: [
       { label: 'Этот период', data: days.map(x => x.revenue), borderColor: c1, backgroundColor: c1, borderWidth: 2, pointRadius: days.length > 45 ? 0 : 3,
-        pointHoverRadius: 5, tension: .25, borderRadius: 4, fill: { target: 'origin', above: c1 + '14' } },
+        pointHoverRadius: 5, tension: .15, borderRadius: 4, fill: { target: 'origin', above: c1 + '14' } },
       { label: 'Год назад', data: days.map(x => x.revenue_ly), borderColor: css('--series-ly'), backgroundColor: css('--series-ly'), borderWidth: 1.5,
-        borderDash: [4, 3], pointRadius: 0, pointHoverRadius: 4, tension: .25, borderRadius: 4 }] },
+        borderDash: [4, 3], pointRadius: 0, pointHoverRadius: 4, tension: .15, borderRadius: 4 }] },
     options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
       plugins: { legend: { display: false }, tooltip: { ...tooltip(), callbacks: {
         title: i => { const x = days[i[0].dataIndex].date; return ruDate(x) + ', ' + new Date(x + 'T00:00').toLocaleDateString('ru-RU', { weekday: 'long' }); },
@@ -938,6 +1038,28 @@ function renderReport(a) {
   $('#btn-audit-pdf').onclick = () => { document.body.classList.add('print-audit'); print(); document.body.classList.remove('print-audit'); };
 }
 
+// ---------- проверка данных ----------
+function renderChecks(list = []) {
+  const ic = { ok: '✓', warn: '!', bad: '✕' };
+  const label = { ok: 'В порядке', warn: 'Обратить внимание', bad: 'Проблема' };
+  $('#checks').innerHTML = list.length ? list.map(c => `<li class="${c.level}"><span class="ic" aria-label="${label[c.level]}">${ic[c.level]}</span><span>${esc(c.text)}</span></li>`).join('')
+    : '<li class="ok"><span class="ic">✓</span><span>Проверок пока нет: данные ещё не загружались.</span></li>';
+  const problems = list.filter(c => c.level !== 'ok' && c.key !== 'review');  // товары на проверку — в отдельной вкладке
+  const el = $('#alert');
+  el.classList.toggle('hidden', !problems.length);
+  el.classList.toggle('warn', problems.length > 0 && !problems.some(c => c.level === 'bad'));
+  if (problems.length) el.innerHTML = `<span aria-hidden="true">${problems.some(c => c.level === 'bad') ? '✕' : '!'}</span><div><b>Проверьте данные перед выводами</b><ul>${problems.map(c => `<li>${esc(c.text)}</li>`).join('')}</ul></div>`;
+}
+function renderWarehouses(d) {
+  const sel = $('#wh'), list = d.warehouse_list || [];
+  if (sel.dataset.filled !== list.join('|')) {
+    sel.innerHTML = '<option value="">Все магазины</option>' + list.map(w => `<option value="${esc(w)}">${esc(w)}</option>`).join('');
+    sel.dataset.filled = list.join('|');
+  }
+  sel.value = d.warehouse || '';
+  sel.classList.toggle('hidden', list.length < 2);
+}
+
 // ---------- статус синхронизации ----------
 function renderSync(s) {
   const el = $('#sync');
@@ -955,18 +1077,21 @@ async function load() {
   try {
     const d = await api(`/api/dashboard?${q()}`);
     state.data = d;
-    renderKpis(d); renderInsights(d.insights); renderPlan(d.plan); renderCharts(d);
+    renderWarehouses(d); renderKpis(d); renderInsights(d.insights); renderPlan(d.plan, d.warehouse); renderCharts(d); renderChecks(d.checks);
     renderCategories(d.categories); renderPeople(d); renderAbc(d.abc); renderSync(d.last_sync);
     const runBtn = $('#btn-audit'); if (runBtn) runBtn.textContent = `✦ Провести аудит за ${ruDate(state.start)} — ${ruDate(state.end)}`;
     const b = $('#review-badge'); b.textContent = d.review_count; b.classList.toggle('hidden', !d.review_count);
-  } catch (err) { toast('Не удалось загрузить данные: ' + err.message); }
+  } catch (err) {
+    if (state.warehouse && /склад/i.test(err.message)) { state.warehouse = ''; store.set('warehouse', ''); return load(); }
+    toast('Не удалось загрузить данные: ' + err.message);
+  }
 }
 function rerenderCharts() { if (state.data) { renderKpis(state.data); renderCharts(state.data); } }
 
 function showTab(t) {
   if (!$(`#t-${t}`) || (t === 'review' && document.body.classList.contains('ro'))) t = 'overview';
   state.tab = t; store.set('tab', t);
-  $$('#tabs button').forEach(x => x.classList.toggle('on', x.dataset.t === t));
+  $$('#tabs button').forEach(x => { x.classList.toggle('on', x.dataset.t === t); x.setAttribute('aria-selected', x.dataset.t === t); });
   $$('main > section').forEach(s => s.classList.toggle('hidden', s.id !== 't-' + t));
   if (t === 'review') loadReview();
   if (t === 'audit') loadAudits();
@@ -983,6 +1108,7 @@ $('#preset-select').onchange = e => { if (e.target.value) { setPreset(e.target.v
   state.start = $('#start').value; state.end = $('#end').value; state.preset = null;
   $$('#presets button').forEach(b => b.classList.remove('on')); $('#preset-select').value = ''; load();
 });
+$('#wh').onchange = e => { state.warehouse = e.target.value; store.set('warehouse', state.warehouse); load(); };
 $('#company').onchange = e => { state.company = e.target.value; store.set('company', state.company); load(); };
 $$('#tabs button').forEach(b => b.onclick = () => showTab(b.dataset.t));
 $('#abc-search').oninput = () => state.data && renderAbc(state.data.abc);
@@ -1022,6 +1148,7 @@ setInterval(() => document.visibilityState === 'visible' && load(), 5 * 60 * 100
   if (cs.length > 1) { $('#company').classList.remove('hidden'); $('#co-name').classList.add('hidden'); }
   else $('#co-name').textContent = cs[0]?.name || '';
   setPreset(store.get('preset') || 'month');
+  state.warehouse = store.get('warehouse') || '';
   showTab(store.get('tab') || 'overview');
   load();
 })();
