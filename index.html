@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#f4f6f9" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0c0f14" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f6f9fc" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#08090a" media="(prefers-color-scheme: dark)">
 <meta name="description" content="Аналитика продаж из 1С: выручка, план, категории, менеджеры, ABC-анализ и ИИ-аудит.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22%234458e0%22/%3E%3Cpath d=%22M8 24V14M14 24V8M20 24v-7M26 24H6%22 stroke=%22white%22 stroke-width=%222.6%22 stroke-linecap=%22round%22/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22%23635bff%22/%3E%3Cpath d=%22M8 24V14M14 24V8M20 24v-7M26 24H6%22 stroke=%22white%22 stroke-width=%222.6%22 stroke-linecap=%22round%22/%3E%3C/svg%3E">
 <title>Продажи из 1С — аналитика</title>
 <script src="chart.umd.min.js"></script>
 <script>
@@ -88,32 +88,32 @@
 <style>
 :root {
   color-scheme: light;
-  --bg: #f4f6f9; --surface: #ffffff; --surface-2: #eff2f6; --surface-3: #e5e9ef; --border: #e2e6ec;
-  --text: #0e131b; --text-2: #4a5566; --muted: #7b8596;
-  --accent: #4458e0; --accent-soft: #eaedfc; --accent-ink: #ffffff;
-  --series-1: #4458e0; --series-2: #d9661f; --series-ly: #a6aebb;
-  --good: #11804a; --good-soft: #e2f4ea; --bad: #cf3a2c; --bad-soft: #fceae7; --info: #4458e0; --info-soft: #eaedfc; --warn: #a85a06; --warn-soft: #fcf0dd;
-  --grid: #edf0f4; --shadow: 0 1px 2px rgba(16,24,40,.04), 0 4px 14px rgba(16,24,40,.05);
+  --bg: #f6f9fc; --surface: #ffffff; --surface-2: #f2f5f9; --surface-3: #e8edf3; --border: #e3e8ee;
+  --text: #0a2540; --text-2: #425466; --muted: #697386;
+  --accent: #635bff; --accent-soft: #efeeff; --accent-ink: #ffffff;
+  --series-1: #635bff; --series-2: #e5732b; --series-ly: #b0b8c4;
+  --good: #0e7c4a; --good-soft: #e3f5ec; --bad: #d1335b; --bad-soft: #fde9ee; --info: #635bff; --info-soft: #efeeff; --warn: #a65b00; --warn-soft: #fdf1df;
+  --grid: #eef2f6; --shadow: 0 1px 1px rgba(10,37,64,.04), 0 2px 6px rgba(10,37,64,.05);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --bg: #0c0f14; --surface: #141920; --surface-2: #1b2129; --surface-3: #242b35; --border: #252c37;
-  --text: #f2f4f8; --text-2: #b6bfcc; --muted: #838d9b;
-  --accent: #6b7ff0; --accent-soft: #1d2444; --accent-ink: #0c0f14;
-  --series-1: #6b7ff0; --series-2: #e07a36; --series-ly: #4a5260;
-  --good: #4dc986; --good-soft: #142e21; --bad: #ff7a70; --bad-soft: #3a1c1a; --info: #8b9bf4; --info-soft: #1d2444; --warn: #f0a94c; --warn-soft: #3a2b14;
-  --grid: #1e242d; --shadow: none;
+    --bg: #08090a; --surface: #111214; --surface-2: #18191c; --surface-3: #212327; --border: #23252a;
+  --text: #f7f8f8; --text-2: #b4bac5; --muted: #8a8f98;
+  --accent: #7c83f0; --accent-soft: #1c1e3a; --accent-ink: #08090a;
+  --series-1: #7c83f0; --series-2: #e0803c; --series-ly: #4a4e57;
+  --good: #4cc38a; --good-soft: #12291e; --bad: #ff7a8a; --bad-soft: #3a1820; --info: #9aa0f5; --info-soft: #1c1e3a; --warn: #f0a94c; --warn-soft: #36280f;
+  --grid: #1b1d21; --shadow: none;
   }
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #0c0f14; --surface: #141920; --surface-2: #1b2129; --surface-3: #242b35; --border: #252c37;
-  --text: #f2f4f8; --text-2: #b6bfcc; --muted: #838d9b;
-  --accent: #6b7ff0; --accent-soft: #1d2444; --accent-ink: #0c0f14;
-  --series-1: #6b7ff0; --series-2: #e07a36; --series-ly: #4a5260;
-  --good: #4dc986; --good-soft: #142e21; --bad: #ff7a70; --bad-soft: #3a1c1a; --info: #8b9bf4; --info-soft: #1d2444; --warn: #f0a94c; --warn-soft: #3a2b14;
-  --grid: #1e242d; --shadow: none;
+  --bg: #08090a; --surface: #111214; --surface-2: #18191c; --surface-3: #212327; --border: #23252a;
+  --text: #f7f8f8; --text-2: #b4bac5; --muted: #8a8f98;
+  --accent: #7c83f0; --accent-soft: #1c1e3a; --accent-ink: #08090a;
+  --series-1: #7c83f0; --series-2: #e0803c; --series-ly: #4a4e57;
+  --good: #4cc38a; --good-soft: #12291e; --bad: #ff7a8a; --bad-soft: #3a1820; --info: #9aa0f5; --info-soft: #1c1e3a; --warn: #f0a94c; --warn-soft: #36280f;
+  --grid: #1b1d21; --shadow: none;
 }
 * { box-sizing: border-box; }
 html { scroll-padding-top: 64px; }
